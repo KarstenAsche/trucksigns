@@ -1,238 +1,209 @@
-<div align="center">
-
-# Signs for Trucks
-
-![Python version](https://img.shields.io/badge/Python-3.12.0-4c566a?logo=python&&longCache=true&logoColor=white&colorB=pink&style=flat-square&colorA=4c566a) ![Django version](https://img.shields.io/badge/Django-5.2.8-4c566a?logo=django&&longCache=truelogoColor=white&colorB=pink&style=flat-square&colorA=4c566a) ![Django-RestFramework](https://img.shields.io/badge/Django_Rest_Framework-3.16.1-red.svg?longCache=true&style=flat-square&logo=django&logoColor=white&colorA=4c566a&colorB=pink)
+# Truck Signs API v2
 
 ![Truck Signs](./src/screenshots/Truck_Signs_logo.png)
 
-__Signs for Trucks__ is an online store to buy pre-designed vinyls with custom lines of letters (often call truck letterings).
-The store also allows clients to upload their own designs and to customize them on the website as well.
-
-</div>
-
 ## Table of Contents
 
-- [Signs for Trucks](#signs-for-trucks)
-  - [Table of Contents](#table-of-contents)
+- [Project overview](#project-overview)
+- [Quickstart](#quickstart)
   - [Prerequisites](#prerequisites)
-  - [Quickstart](#quickstart)
-  - [Usage](#usage)
-    - [Settings](#settings)
-    - [Models](#models)
-    - [Brief Explanation of the Views](#brief-explanation-of-the-views)
-    - [Installation](#installation)
-  - [Screenshots of the Django Backend Admin Panel](#screenshots-of-the-django-backend-admin-panel)
-    - [Mobile View](#mobile-view)
-    - [Desktop View](#desktop-view)
-  - [Additional Information](#additional-information)
-    - [Postgresql Database](#postgresql-database)
-    - [Docker](#docker)
-    - [Django and DRF](#django-and-drf)
-    - [Miscellaneous](#miscellaneous)
+  - [How to build the image](#how-to-build-the-image)
+  - [Configure and start the stack](#configure-and-start-the-stack)
+- [Usage](#usage)
+  - [Environment variables](#environment-variables)
+  - [Startup and storage](#startup-and-storage)
+  - [Run the image manually](#run-the-image-manually)
+  - [API and admin](#api-and-admin)
+- [Verify the deployment](#verify-the-deployment)
+- [CI workflows](#ci-workflows)
+- [Production considerations](#production-considerations)
+- [Repository guide](#repository-guide)
+- [Troubleshooting](#troubleshooting)
+- [Admin screenshots](#admin-screenshots)
 
-## Prerequisites
+## Project overview
 
-* [Python 3.12.0](https://www.python.org/downloads/release/python-3120/)
-* [Git](https://git-scm.com/install/)
+Truck Signs API v2 is the Django REST backend for a store selling custom truck lettering and vinyl designs. Customers can select products, colors and lettering options or upload designs. Staff manage the catalog and orders through Django admin.
+
+Docker Compose runs two services on its default network.
+
+| Service | Purpose | Access |
+| --- | --- | --- |
+| `backend` | Python 3.12, Django 5.2.8 and Gunicorn 23 | Host port `8020` forwards to container port `8000` |
+| `db` | PostgreSQL 16 Alpine | Internal hostname `db` on port `5432`. No published database port. |
 
 ## Quickstart
 
-1. Clone the repo:
+### Prerequisites
+
+Install Git and Docker with the Compose v2 plugin. Start Docker and make sure host port 8020 is free. The commands below use Bash or Git Bash. Python and PostgreSQL run inside containers.
+
+If you already have the project, open its root directory. Otherwise, replace the placeholder with your repository URL. Until the pull request is merged, check out the feature branch containing the Compose changes.
+
 ```bash
-git clone git@github.com:Developer-Akademie-DevSecOpsKurs/truck-signs-api.git
-cd truck-signs-api
+git clone '<repository-url>' trucksigns
+cd trucksigns
 ```
 
-2. Copy the content of the example.env file into a .env file:
+### How to build the image
+
 ```bash
-cp example.env .env
+docker build -t truck-signs-api:local .
+docker run --rm --entrypoint python truck-signs-api:local --version
+docker run --rm --entrypoint python truck-signs-api:local -m django --version
 ```
 
-3. Create virtual environment:
-```bash
-python -m venv <venv_name>
-```
+The version checks bypass the startup script, so they work before the database is running. Once configured, you can also build the backend with `docker compose build backend`.
 
-4. Activate virtual environment:
-```bash
-source <venv_name>/scripts/activate
-```
+### Configure and start the stack
 
-5. Install requirements:
-```bash
-pip install -r requirements.txt
-```
+1. On a new installation, run `cp example.env .env`. Keep any existing `.env` file.
+2. Fill in the eight [required variables](#environment-variables). Use distinct passwords for PostgreSQL and Django admin. Keep the signing key stable across restarts. To generate a random value locally, run the following command separately for each secret. Keep its output private.
 
-6. Migrate database:
-```bash
-python src/manage.py makemigrations
-python src/manage.py migrate
-```
+   ```bash
+   docker run --rm --entrypoint python truck-signs-api:local -c "import secrets; print(secrets.token_urlsafe(64))"
+   ```
 
-7. Collect static files:
-```bash
-python src/manage.py collectstatic
-```
+3. Validate the configuration and start both services.
 
-8. Start the Python Development Server:
-```bash
-python src/manage.py runserver
-```
+   ```bash
+   docker compose config --quiet
+   docker compose up -d --build
+   docker compose ps
+   docker compose logs --tail=50 backend
+   ```
+
+4. Wait for PostgreSQL to report `healthy` and for Gunicorn to start its workers. Open [Django admin](http://localhost:8020/admin/) and sign in with the configured Django superuser. Check the [product color API](http://localhost:8020/truck-signs/product-color/). An empty list is valid for a new catalog.
 
 ## Usage
 
-### Settings
+### Environment variables
 
-The `settings.py` folder inside the `src/tsa_app` folder contains the different settings configuration for the application.
+Compose reads `.env` in the project root and passes the selected variables to each service. Keep the file out of Git and the image. Commit only the template with blank fields or harmless examples.
 
-The `example.env` file in the project root contains an overview about configuration values that can be set for the app.
+| Required variable | Purpose |
+| --- | --- |
+| `SECRET_KEY` | Random Django signing key |
+| `ALLOWED_HOSTS` | Comma-separated hostnames or addresses without schemes or ports. Include `localhost` for local access. |
+| `DB_NAME` | PostgreSQL database to initialize and use |
+| `DB_USER` | PostgreSQL login used by the backend |
+| `DB_PASSWORD` | Password for that login |
+| `DJANGO_SUPERUSER_USERNAME` | Account checked during startup |
+| `DJANGO_SUPERUSER_EMAIL` | Email address used to create the account |
+| `DJANGO_SUPERUSER_PASSWORD` | Initial password for the Django admin account |
 
-### Control Application Settings via Env-Variables
+Compose maps `DB_NAME`, `DB_USER` and `DB_PASSWORD` to `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD` for database initialization. Changing these variables later does not update an initialized database or rotate its credentials.
 
-You can provide all configuration via a `.env` file in the project root.
-Copy `example.env` to `.env`, fill in the required values (DB, SECRET_KEY, etc.), and keep this file out of version 
-control to avoid leaking secrets.
+The backend service sets `DB_HOST` to `db` and `DB_PORT` to `5432`. It uses `MODE=prod` with `DEBUG_ENABLED=False`. Production mode requires PostgreSQL and disables debug output. The CI test job uses `MODE=dev` with SQLite.
 
-**Database switch via MODE**
-- `MODE=prod` -> PostgreSQL, using `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` from `.env`.
-- `MODE` unset or `MODE=dev` -> SQLite at `src/db.sqlite3`; no DB env vars needed.
+For a VM, add its hostname or address to `ALLOWED_HOSTS` in the private environment file. Reapply the configuration with `docker compose up -d`. Check `http://<vm-host>:8020/truck-signs/product-color/` from an authorized client. To change the host port for another environment, edit the left side of `8020:8000` in the backend service and update the URLs accordingly. Keep 8020 for this assignment.
 
-### Models
+### Startup and storage
 
-Most of the models do what can be inferred from their name. The following dots are notes about some of the models to make clearer their propose:
-- __Category Model:__ The category of the vinyls in the store. It contains the title of the category as well as the basic properties shared among products that belong to a same category. For example, _Truck Logo_ is a category for all vinyls that has a logo of a truck plus some lines of letterings (note that the vinyls are instances of the model _Product_). Another category is _Fire Extinguisher_, that is for all vinyls that has a logo of a fire extinguisher.
-- __Lettering Item Category:__ This is the category of the lettering, for example: _Company Name_, _VIM NUMBER_, ... Each has a different pricing.
-- __Lettering Item Variations:__ This contains a foreign key to the __Lettering Item Category__ and the text added by the client.
-- __Product Variation:__ This model has the original product as a foreign key, plus the lettering lines (instances of the __Lettering Item Variations__ model) added by the client.
+Compose waits for the database health check. The backend then checks whether it can authenticate to PostgreSQL, trying up to 30 times with a five-second pause between attempts. On success, the entrypoint runs migrations, collects static files and checks the configured superuser.
 
-### Brief Explanation of the Views
+An existing superuser keeps its credentials. If a regular user already has the requested name, startup stops without granting additional privileges. The entrypoint replaces its shell with Gunicorn running `tsa_app.wsgi:application` with four workers. Both services use `restart: unless-stopped`.
 
-Most of the views are CBV imported from _rest_framework.generics_, and they allow the backend api to do the basic CRUD operations expected, and so they inherit from the _ListAPIView_, _CreateAPIView_, _RetrieveAPIView_, ..., and so on.
+| Location | Contents | Lifetime |
+| --- | --- | --- |
+| `postgres_data` → `/var/lib/postgresql/data` | PostgreSQL data | Named volume |
+| `media_data` → `/app/src/mediafiles` | Uploaded media | Named volume |
+| `/app/src/staticfiles` | Static assets served by WhiteNoise | Rebuilt at startup |
 
-The behavior of some of the views had to be modified to address functionalities such as creation of order and payment, as in this case, for example, both functionalities are implemented in the same view, and so a _GenericAPIView_ was the view from which it inherits. Another example of this is the _UploadCustomerImage_ View that takes the vinyl template uploaded by the clients and creates a new product based on it.
+Use `docker compose down` to remove the containers and network while retaining the named volumes. Keep the same Compose project name when starting again. **Adding `--volumes` removes the managed volumes and their data.**
 
-### Installation
+### Run the image manually
 
-1. Clone the repo:
-    ```bash
-    git clone <INSERT URL>
-    cd truck-signs-api
-    ```
-1. Configure a virtual env
-    ```bash
-    python -m venv venv
-    venv\Scripts\activate
-    ```
-1. Configure the environment variables.
-    1. Copy the content of the `example.env` file that is on projects root level into a `.env` file:
-        ```bash
-        cp example.env .env
-        ```
-    2. The new `.env` file should contain all the environment variables necessary to run all the django app in all the environments. However, the only needed variables for the development environment to run are the following:
-        ```bash
-        SECRET_KEY
-        DB_NAME
-        DB_USER
-        DB_PASSWORD
-        DB_HOST
-        DB_PORT
-        EMAIL_HOST_USER
-        EMAIL_HOST_PASSWORD
-        ```
-    3. For the `postgres` database, the default configuration should be:
-        ```bash
-        DB_NAME=trucksigns_db
-        DB_USER=trucksigns_user
-        DB_PASSWORD=supertrucksignsuser!
-        DB_HOST=localhost
-        DB_PORT=5432
-        ```
-    4. The SECRET_KEY is the django secret key. To generate a new one see: [Stackoverflow Link](https://stackoverflow.com/questions/41298963/is-there-a-function-for-generating-settings-secret-key-in-django)
+For a temporary foreground run after Quickstart, leave the Compose database running and stop the backend to free the host port. Use a private Docker-compatible env file containing the eight required variables as plain `NAME=value` lines without shell quoting or interpolation. Replace the placeholder before running the command.
 
-    5. The `EMAIL_HOST_USER` and the `EMAIL_HOST_PASSWORD` are the credentials to send emails from the website when a client makes a purchase. This is currently disable, but the code to activate this can be found in views.py in the create order view as comments. Therefore, any valid email and password will work.
-1. Run the migrations:
-    ```bash
-    python src/manage.py makemigrations
-    python src/manage.py migrate
-    ```
-1. Collect static files:
-    ```bash
-    python src/manage.py collectstatic
-    ```
-1. Run the app:
-    ```bash
-    python src/manage.py runserver
-    ```
-1. (Optional step) To create a super user run:
-    ```bash
-    python src/manage.py createsuperuser
-    ```
-1. (Optional step) Set up the database. [Django database setup example](https://www.digitalocean.com/community/tutorials/how-to-set-up-django-with-postgres-nginx-and-gunicorn-on-ubuntu-16-04).
+```bash
+docker compose stop backend
+DB_CONTAINER=$(docker compose ps -q db)
+BACKEND_CONTAINER=$(docker compose ps --all -q backend)
+NETWORK=$(docker inspect --format '{{range $name, $network := .NetworkSettings.Networks}}{{$name}}{{end}}' "${DB_CONTAINER}")
+docker run --rm --network "${NETWORK}" --publish 8020:8000 \
+  --volumes-from "${BACKEND_CONTAINER}" \
+  --env-file '<path-to-private-runtime-env>' \
+  --env MODE=prod --env DEBUG_ENABLED=False --env DB_HOST=db --env DB_PORT=5432 \
+  truck-signs-api:local
+```
 
-Congratulations =) !!! The App should be running in [localhost:8000](http://localhost:8000)
+This example assumes the project's single default network. It reuses the stopped backend's media volume. Press Ctrl+C to exit and run `docker compose start backend` to resume normal operation.
 
-> [!NOTE]
-> To create Truck vinyls with Truck logos in them, first create the __Category__ Truck Sign,
-> and then the __Product__ (can have any name). This is to make sure the frontend retrieves
-> the Truck vinyls for display in the Product Grid as it only fetches the products of the
-> category Truck Sign.
+### API and admin
 
----
+| Request | Returns |
+| --- | --- |
+| `GET /truck-signs/categories/` | Vinyl categories with dimensions and prices |
+| `GET /truck-signs/products/` | Product catalog |
+| `GET /truck-signs/product-color/` | Available colors |
+| `GET /truck-signs/lettering-item-categories/` | Lettering options |
+| `GET /truck-signs/truck-logo-list/` | Products in the `Truck Sign` category that are not customer uploads |
 
-## Screenshots of the Django Backend Admin Panel
+A product belongs to a category. A product variation combines the selected product with customization options. To include a design in the truck logo list, create the `Truck Sign` category in admin and assign the product to it.
 
-### Mobile View
+## Verify the deployment
 
-<div style="padding: 0 5rem; width: 100%;  display: flex; gap: 5rem; justify-content: center; flex-wrap: wrap;">
+Run the following checks after startup.
 
-![alt text](./src/screenshots/Admin_Panel_View_Mobile.png)
+```bash
+docker compose exec backend id
+docker compose exec backend python manage.py check
+docker compose exec backend python manage.py migrate --check
+curl -fsS http://localhost:8020/truck-signs/product-color/
+```
 
-![alt text](./src/screenshots/Admin_Panel_View_Mobile_2.png)
+The backend runs as `appuser` with UID 10001. The source directory should be read-only for that account. The static and media directories must be writable.
 
-![alt text](./src/screenshots/Admin_Panel_View_Mobile_3.png)
+To verify persistence, create a product color in admin using a unique nickname and a valid hex color. Record its ID and both field values from the API.
 
-</div>
+1. Run `docker compose restart`. Wait for startup, then fetch the color list again.
+2. Run `docker compose down && docker compose up -d`. Wait for startup and repeat the request.
+3. Confirm that the same ID, nickname and color are present after both operations. Sign in to admin again. The backend logs should show that the existing superuser was skipped.
 
-### Desktop View
+The superuser alone cannot prove persistence because startup can create it again. The product color is independent of that initialization.
 
+## CI workflows
 
-<div style="padding: 0 5rem; width: 100%; display: flex; flex-direction: column; gap: 2rem; align-items: center; justify-content: center;">
+| Workflow | Trigger | Jobs |
+| --- | --- | --- |
+| [Lint and test](.github/workflows/test.yaml) | Push to `main` or pull request targeting `main` with changes to Python files or `requirements.txt` | Runs Flake8, Black and isort on Python 3.12. If lint passes, runs Django tests from `src` using SQLite. |
+| [Check open PR](.github/workflows/check-open-pr.yaml) | Push to a branch other than `main` or opening a pull request | Uses the GitHub CLI to check for an open pull request from the branch. |
+| [Build application](.github/workflows/build.yaml) | Tag push or manual dispatch | Uses Docker Buildx to build and publish the image to GitHub Container Registry with `latest` and the Git ref name as tags. |
 
-![alt text](./src/screenshots/Admin_Panel_View.png)
+The lint and test workflow does not exercise the Compose stack. Changes limited to Docker or documentation files do not meet its path filter. Use the deployment checks above to verify PostgreSQL and persistence.
 
-![alt text](./src/screenshots/Admin_Panel_View_2.png)
+## Production considerations
 
-![alt text](./src/screenshots/Admin_Panel_View_3.png)
+The course setup exposes HTTP on port 8020. Restrict VM access to authorized clients and use HTTPS before sending admin credentials across an untrusted network. Run `docker compose exec backend python manage.py check --deploy` to review HTTPS redirection, secure session and CSRF cookies, and HSTS. Enable HSTS only after verifying reliable HTTPS access.
 
-</div>
+The official PostgreSQL image creates the initialization role with superuser privileges. This setup also uses that role for Django. For a public production deployment, provision a separate application role with limited privileges. Plan backups and separate media delivery. A volume retains uploads but does not serve them over HTTP.
 
-## Additional Information
+See the [Django deployment checklist](https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/), [PostgreSQL image documentation](https://hub.docker.com/_/postgres) and [Compose networking guide](https://docs.docker.com/compose/how-tos/networking/).
 
-### Postgresql Database
+## Repository guide
 
-- Setup Database: [Digital Ocean Link for Django Deployment on VPS](https://www.digitalocean.com/community/tutorials/how-to-set-up-django-with-postgres-nginx-and-gunicorn-on-ubuntu-16-04)
+| Path | Purpose |
+| --- | --- |
+| `Dockerfile`, `.dockerignore` | Build the non-root backend image and exclude local secrets, caches and generated files from the build context |
+| `docker-compose.yml`, `entrypoint.sh` | Define services, volumes, health checks and the backend startup sequence |
+| `example.env`, `.gitignore` | Provide the configuration template and keep local files out of version control |
+| `requirements.txt`, `pyproject.toml` | Pin direct Python dependencies and configure linting and formatting |
+| `src/manage.py`, `src/tsa_app/` | Django CLI, settings, root URL routes and WSGI entry point |
+| `src/tsa_products/` | Models, migrations, serializers, views, routes, admin configuration and tests |
+| `src/templates/`, `src/screenshots/` | HTML templates and interface screenshots |
+| `.github/workflows/`, [docs/testing.md](docs/testing.md) | Automation and local code-quality checks |
+| `Procfile` | Legacy process declaration. Compose starts Gunicorn through the entrypoint. |
 
-### Docker
+## Troubleshooting
 
-- [Docker Oficial Documentation](https://docs.docker.com/)
-- Dockerizing Django, PostgreSQL, guinicorn, and Nginx:
-    - Github repo of sunilale0: [Link](https://github.com/sunilale0/django-postgresql-gunicorn-nginx-dockerized/blob/master/README.md#nginx)
-    - Michael Herman article on testdriven.io: [Link](https://testdriven.io/blog/dockerizing-django-with-postgres-gunicorn-and-nginx/)
+- **The entrypoint cannot find Bash.** Save `entrypoint.sh` with LF line endings, then run `docker compose up -d --build backend`.
+- **The backend cannot reach PostgreSQL.** Check `docker compose logs --tail=50 db` and confirm that the configured credentials match the existing database. Keep the volume intact.
+- **A VM request returns HTTP 400.** Check the hostname in `ALLOWED_HOSTS` and recreate the backend with `docker compose up -d backend`.
+- **An upload fails with a permission error.** Check `docker compose exec backend id` and the ownership of the mounted media directory before changing permissions.
 
-### Django and DRF
+## Admin screenshots
 
-- [Django Official Documentation](https://docs.djangoproject.com/en/5.2/)
-- Generate a new secret key: [Stackoverflow Link](https://stackoverflow.com/questions/41298963/is-there-a-function-for-generating-settings-secret-key-in-django)
-- Modify the Django Admin:
-    - Small modifications (add searching, columns, ...): [Link](https://realpython.com/customize-django-admin-python/)
-    - Modify Templates and css: [Link from Medium](https://medium.com/@brianmayrose/django-step-9-180d04a4152c)
-- [Django Rest Framework Official Documentation](https://www.django-rest-framework.org/)
-- More about Nested Serializers: [Stackoverflow Link](https://stackoverflow.com/questions/51182823/django-rest-framework-nested-serializers)
-- More about GenericViews: [Testdriver.io Link](https://testdriven.io/blog/drf-views-part-2/)
+[Desktop overview](src/screenshots/Admin_Panel_View.png) · [Desktop view 2](src/screenshots/Admin_Panel_View_2.png) · [Desktop view 3](src/screenshots/Admin_Panel_View_3.png)
 
-### Miscellaneous
-
-- Create Virual Environment with Virtualenv and Virtualenvwrapper: [Link](https://docs.python-guide.org/dev/virtualenvs/)
-- [Configure CORS](https://www.stackhawk.com/blog/django-cors-guide/)
-- [Setup Django with Cloudinary](https://cloudinary.com/documentation/django_integration)
+[Mobile overview](src/screenshots/Admin_Panel_View_Mobile.png) · [Mobile view 2](src/screenshots/Admin_Panel_View_Mobile_2.png) · [Mobile view 3](src/screenshots/Admin_Panel_View_Mobile_3.png)
