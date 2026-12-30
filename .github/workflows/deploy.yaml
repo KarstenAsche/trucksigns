@@ -2,6 +2,13 @@ name: Deploy application
 
 on:
   workflow_call:
+    secrets:
+      VM_HOST:
+        required: true
+      VM_USER:
+        required: true
+      VM_SSH_KEY:
+        required: true
     inputs:
       image_tag:
         required: true
@@ -56,15 +63,26 @@ jobs:
         shell: bash
         env:
           SSH_PRIVATE_KEY: ${{ secrets.VM_SSH_KEY }}
+          VM_USER: ${{ secrets.VM_USER }}
           VM_HOST: ${{ secrets.VM_HOST }}
           VM_HOST_KEY: ${{ vars.VM_SSH_HOST_KEY }}
         run: |
           set -euo pipefail
+          : "${VM_USER:?Missing VM_USER}"
+          : "${VM_HOST:?Missing VM_HOST}"
+          : "${SSH_PRIVATE_KEY:?Missing VM_SSH_KEY}"
+          : "${VM_HOST_KEY:?Missing VM_SSH_HOST_KEY}"
+          [[ "$VM_USER" == trucksigns-deploy ]] || {
+            echo "::error::Unexpected deployment user"
+            exit 1
+          }
           umask 077
           install -m 700 -d ~/.ssh
 
-          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/trucksigns-deploy
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/trucksigns-deploy
           chmod 600 ~/.ssh/trucksigns-deploy
+          unset SSH_PRIVATE_KEY
+          ssh-keygen -y -P '' -f ~/.ssh/trucksigns-deploy > /dev/null
 
           printf '%s %s\n' "$VM_HOST" "$VM_HOST_KEY" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
