@@ -1,0 +1,406 @@
+name: Deploy application
+
+on:
+  workflow_call:
+    inputs:
+      image_tag:
+        required: true
+        type: string
+
+  workflow_dispatch:
+    inputs:
+        image_tag:
+          description: "docker image tag to deploy (e.g. v0.1.0)"
+          required: true
+          type: string
+
+jobs:
+  validate:
+    name: Validate image tag
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Validate image tag format
+        shell: bash
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          if [[ ! "${IMAGE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid image tag format. Expected vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+
+          echo "Image tag validation successful."
+  deploy:
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    environment: trucksigns
+    concurrency:
+      group: trucksigns-vm
+      cancel-in-progress: false
+
+    env:
+      IMAGE_TAG: ${{ inputs.image_tag }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - name: Checkout Image tags
+        uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.image_tag }}
+          persist-credentials: false
+      - name: Configure SSH
+        shell: bash
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.VM_SSH_KEY }}
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_HOST_KEY: ${{ vars.VM_SSH_HOST_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          install -m 700 -d ~/.ssh
+
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/trucksigns-deploy
+          chmod 600 ~/.ssh/trucksigns-deploy
+
+          printf '%s %s\n' "$VM_HOST" "$VM_HOST_KEY" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: Verify deployment environment
+        shell: bash
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+        run: |
+          set -euo pipefail
+
+          ssh \
+              -i ~/.ssh/trucksigns-deploy \
+              -o IdentitiesOnly=yes \
+              -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes \
+              -o HostKeyAlgorithms=ssh-ed25519 \
+              "${VM_USER}@${VM_HOST}" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+
+          if (( EUID == 0 )); then
+              echo "::error::Deployment must not run as root"
+              exit 1
+          fi
+
+          DEPLOY_DIR="${HOME}/trucksigns"
+          ENV_FILE="${DEPLOY_DIR}/.env"
+
+          if [[ -L "${DEPLOY_DIR}" ||
+                ! -d "${DEPLOY_DIR}" ||
+                ! -w "${DEPLOY_DIR}" ||
+                ! -x "${DEPLOY_DIR}" ]]; then
+              echo "::error::Invalid deployment base directory"
+              exit 1
+          fi
+
+
+          if [[ ! -f "${ENV_FILE}" ||
+                ! -s "${ENV_FILE}" ||
+                ! -r "${ENV_FILE}" ||
+                -L "${ENV_FILE}" ]]; then
+              echo "::error::Invalid or missing environment file"
+              exit 1
+          fi
+
+          if [[ "$(stat -c '%a' "${ENV_FILE}")" != "600" ||
+                "$(stat -c '%U' "${ENV_FILE}")" != "$(whoami)" ]]; then
+              echo "::error::Invalid environment file permissions or ownership"
+              exit 1
+          fi
+          if ! command -v docker > /dev/null 2>&1; then
+              echo "::error::Docker CLI is not available"
+              exit 1
+          fi
+
+          if ! docker compose version > /dev/null 2>&1; then
+              echo "::error::Docker Compose is not available"
+              exit 1
+          fi
+
+          if [[ "$(docker context show)" != "rootless" ]]; then
+              echo "::error::Docker context must be rootless"
+              exit 1
+          fi
+
+          if ! docker info > /dev/null 2>&1; then
+              echo "::error::Docker daemon is not accessible"
+              exit 1
+          fi
+
+          if ! docker info --format '{{json .SecurityOptions}}' | grep -Fq '"name=rootless"'; then
+              echo "::error::Docker daemon is not running in rootless mode"
+              exit 1
+          fi
+          for DIR in current previous staging backups; do
+            DIR_PATH="${DEPLOY_DIR}/${DIR}"
+
+            if [[ ! -d "${DIR_PATH}" ||
+                  ! -r "${DIR_PATH}" ||
+                  ! -w "${DIR_PATH}" ||
+                  ! -x "${DIR_PATH}" ||
+                  -L "${DIR_PATH}" ]]; then
+                echo "::error::Invalid deployment directory: ${DIR}"
+                exit 1
+            fi
+          done
+          REQUIRED_ENV_VARS=(
+            "DB_NAME"
+            "DB_USER"
+            "DB_PASSWORD"
+            "SECRET_KEY"
+            "ALLOWED_HOSTS"
+            "DJANGO_SUPERUSER_USERNAME"
+            "DJANGO_SUPERUSER_EMAIL"
+            "DJANGO_SUPERUSER_PASSWORD"
+          )
+
+          MISSING_ENV_VARS=()
+
+          for VAR in "${REQUIRED_ENV_VARS[@]}"; do
+            if ! grep -Eq "^${VAR}=.+" "${ENV_FILE}"; then
+              MISSING_ENV_VARS+=("${VAR}")
+            fi
+          done
+
+          if [[ ${#MISSING_ENV_VARS[@]} -gt 0 ]]; then
+            echo "::error::Missing or empty environment variables: ${MISSING_ENV_VARS[*]}"
+            exit 1
+          fi
+
+          REMOTE
+      - name: Stage versioned Compose file
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+        run: |
+          set -euo pipefail
+
+          [[ "$IMAGE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
+          git show "refs/tags/$IMAGE_TAG:docker-compose.yml" \
+            > "$RUNNER_TEMP/docker-compose.yml"
+
+          revision=$(git rev-parse "refs/tags/$IMAGE_TAG^{commit}")
+
+          echo "REVISION=$revision" >> "$GITHUB_ENV"
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+          cat > "$RUNNER_TEMP/trucksigns.conf" <<SSH
+          Host trucksigns
+            HostName $VM_HOST
+            User $VM_USER
+            IdentityFile ~/.ssh/trucksigns-deploy
+            IdentitiesOnly yes
+            BatchMode yes
+            StrictHostKeyChecking yes
+            HostKeyAlgorithms ssh-ed25519
+          SSH
+
+          chmod 600 "$RUNNER_TEMP/trucksigns.conf"
+
+          stage="trucksigns/staging/$RUN_ID"
+
+          # shellcheck disable=SC2029
+          ssh -F "$RUNNER_TEMP/trucksigns.conf" trucksigns \
+            "mkdir -m 700 '$stage'"
+
+          scp -F "$RUNNER_TEMP/trucksigns.conf" \
+            "$RUNNER_TEMP/docker-compose.yml" \
+            "trucksigns:$stage/"
+      - name: Pull release from GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          printf '%s\n' "$GITHUB_ACTOR" "$IMAGE:$IMAGE_TAG" "$GHCR_TOKEN" |
+            ssh -F "$RUNNER_TEMP/trucksigns.conf" trucksigns '
+              set -eu
+
+              read -r actor
+              read -r ref
+
+              auth=$(mktemp -d)
+
+              trap "rm -rf -- \"$auth\"" EXIT
+
+              docker --config "$auth" login ghcr.io \
+                -u "$actor" \
+                --password-stdin
+
+              docker --config "$auth" \
+                --host "unix:///run/user/$(id -u)/docker.sock" \
+                pull "$ref"
+            '
+      - name: Back up, deploy and verify
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2029
+          ssh -F "$RUNNER_TEMP/trucksigns.conf" trucksigns "bash -s -- '$RUN_ID' '$IMAGE' '$IMAGE_TAG' '$REVISION'" <<'REMOTE'
+          set -euo pipefail
+          [[ $1 =~ ^[0-9]+-[0-9]+$ ]]
+          umask 077
+          cd "$HOME/trucksigns"
+          [[ $(id -un) == trucksigns-deploy && $(docker context show) == rootless ]]
+          unset DB_NAME DB_USER DB_PASSWORD SECRET_KEY ALLOWED_HOSTS
+          unset DJANGO_SUPERUSER_USERNAME DJANGO_SUPERUSER_PASSWORD DJANGO_SUPERUSER_EMAIL
+          [[ -f .env && ! -L .env && -O .env && $(stat -c '%a' .env) == 600 ]]
+          stage="staging/$1"
+          image=$2
+          tag=$3
+          revision=$4
+          exec 9>.deploy.lock
+          flock -n 9 || exit 1
+          [[ ! -e .deploying && ! -L .deploying ]] || { echo "::error::Check interrupted deployment"; exit 1; }
+
+          dc() {
+            local dir=$1
+            shift
+            docker compose -p trucksigns --project-directory "$PWD" --env-file "$PWD/.env" \
+              -f "$PWD/$dir/docker-compose.yml" -f "$PWD/$dir/release.yml" "$@"
+          }
+
+          # A missing marker is valid only on a fresh installation.
+          previous=""
+          if [[ -e current-version || -L current-version ]]; then
+            [[ -f current-version && ! -L current-version && -r current-version ]]
+            previous=$(<current-version)
+            [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+              echo "::error::Invalid current-version"
+              exit 1
+            }
+            for file in current/docker-compose.yml current/release.yml; do
+              [[ -f "$file" && -s "$file" && ! -L "$file" ]]
+            done
+            dc current config --quiet 2>/dev/null || { echo "::error::Invalid current Compose file"; exit 1; }
+            old=$(dc current config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["backend"]["image"])')
+            docker image inspect "$old" >/dev/null
+            echo "Last successful release: $previous"
+          else
+            existing=$(docker ps -aq --filter label=com.docker.compose.project=trucksigns \
+              --filter label=com.docker.compose.service=backend)
+            [[ -z "$existing" && ! -e current/docker-compose.yml && ! -e current/release.yml && ! -e previous-version ]] || {
+              echo "::error::Existing deployment without current-version"
+              exit 1
+            }
+          fi
+
+          # Resolve the tag once and pin the digest for future rollbacks.
+          ref=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$image:$tag" |
+            awk -v prefix="$image@" 'index($0,prefix)==1 {print; exit}')
+          [[ "$ref" == "$image@"* && "${ref##*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          actual=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")
+          [[ "$actual" == "$revision" ]] || { echo "::error::Image revision mismatch"; exit 1; }
+          cat > "$stage/release.yml" <<YAML
+          services:
+            backend:
+              build: !reset null
+              image: "$ref"
+          YAML
+          dc "$stage" config --quiet 2>/dev/null || { echo "::error::Invalid staged Compose file"; exit 1; }
+          dc "$stage" config --format json 2>/dev/null | python3 -c '
+          import json, sys
+          config = json.load(sys.stdin)
+          backend = config["services"]["backend"]
+          db = config["services"]["db"]
+          if "build" in backend or backend["image"] != sys.argv[1]:
+              sys.exit("::error::Invalid backend image or build override")
+          env = backend["environment"]
+          if env.get("DB_HOST") != "db" or db.get("ports"):
+              sys.exit("::error::Check database networking")
+          if "localhost" not in [s.strip() for s in env["ALLOWED_HOSTS"].split(",")]:
+              sys.exit("::error::Include localhost in ALLOWED_HOSTS for the smoke test")
+          if not any(str(p.get("published")) == "8020" and str(p.get("target")) == "8000"
+                     for p in backend.get("ports", [])):
+              sys.exit("::error::Expected backend port mapping 8020 to 8000")
+          ' "$ref"
+
+          if [[ -n "$previous" ]]; then
+            db=$(dc current ps -q db)
+            [[ -n "$db" ]] || { echo "::error::Database offline"; exit 1; }
+          else
+            dc "$stage" up -d --wait --wait-timeout 120 --no-build db
+          fi
+          # Redirect stdin so pg_dump cannot consume the SSH script.
+          # Check the dump before changing the backend. Database recovery stays manual.
+          dump="backups/$(date -u +%Y%m%dT%H%M%SZ)-$1.dump"
+          dc "$stage" exec -T db sh -ec 'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' </dev/null > "$dump.part"
+          [[ -s "$dump.part" ]] || { echo "::error::Empty database backup"; exit 1; }
+          dc "$stage" exec -T db pg_restore --file=/dev/null < "$dump.part"
+          mv "$dump.part" "$dump"
+          echo "Verified database backup: $dump"
+
+          start() {
+            dc current up -d --no-deps --force-recreate --no-build --pull never backend
+          }
+          smoke() {
+            local expected cid running
+            expected=$(docker image inspect -f '{{.Id}}' "$1") || return 1
+            for _ in {1..40}; do
+              cid=$(dc current ps -q backend) || return 1
+              if [[ -n "$cid" ]]; then
+                running=$(docker inspect -f '{{.Image}}' "$cid") || return 1
+                [[ "$running" == "$expected" ]] || return 1
+              else
+                sleep 3
+                continue
+              fi
+              if [[ $(curl --noproxy '*' -s --max-time 4 -o /dev/null -w '%{http_code}' \
+                http://localhost:8020/truck-signs/product-color/) == 200 ]] &&
+                dc current exec -T backend python manage.py migrate --check </dev/null; then
+                return 0
+              fi
+              sleep 3
+            done
+            return 1
+          }
+          rollback() {
+            trap - EXIT HUP TERM INT
+            echo "::error::Deployment failed"
+            if [[ -n "$previous" ]]; then
+              echo "Restoring $previous"
+              cp previous/{docker-compose.yml,release.yml} current/
+              start
+              smoke "$old"
+              echo 'Previous release restored and verified.'
+            else
+              dc "$stage" rm -sf backend
+              rm -f current/{docker-compose.yml,release.yml}
+            fi
+            rm -f .deploying
+            exit 1
+          }
+
+          # Save the rollback target only after all pre-deployment checks passed.
+          if [[ -n "$previous" ]]; then
+            cp current/{docker-compose.yml,release.yml} previous/
+            cp current-version previous-version
+          fi
+          echo "$1" > .deploying
+          trap rollback EXIT
+          trap 'exit 1' HUP TERM INT
+          cp "$stage"/{docker-compose.yml,release.yml} current/
+          start
+          smoke "$ref"
+          echo "$tag" > "$stage/version"
+          mv -T "$stage/version" current-version
+          trap - EXIT HUP TERM INT
+          rm -f .deploying
+          rm -f "$stage"/{docker-compose.yml,release.yml}
+          rmdir "$stage"
+          echo "Deployment successful: $tag"
+          REMOTE
+
+      - name: Remove SSH credentials
+        if: always()
+        run: |
+          rm -f -- ~/.ssh/trucksigns-deploy
+          rm -f -- "$RUNNER_TEMP/trucksigns.conf
