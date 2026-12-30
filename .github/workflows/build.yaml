@@ -3,16 +3,34 @@ name: Build Application
 on:
   push:
     tags:
-      - '*'
-  workflow_dispatch:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
 
 jobs:
+  tests:
+    uses: ./.github/workflows/test.yaml
+
   build_and_push:
+    needs: tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v6
-    
+      - name: Determine Git revision
+        id: revision
+        run: |
+          set -euo pipefail
+
+          commit=$(git rev-parse HEAD)
+
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v3
         with:
@@ -31,8 +49,23 @@ jobs:
         with:
           context: .
           push: true
-          tags: |
-            ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          tags: ${{ steps.revision.outputs.image }}:${{ github.ref_name }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.revision.outputs.commit }}
+  deploy:
+    needs: build_and_push
 
-    
+    permissions:
+      contents: read
+      packages: read
+
+    uses: ./.github/workflows/deploy.yaml
+
+    with:
+      image_tag: ${{ github.ref_name }}
+
+    secrets:
+      VM_HOST: ${{ secrets.VM_HOST }}
+      VM_USER: ${{ secrets.VM_USER }}
+      VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}

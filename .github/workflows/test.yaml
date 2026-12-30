@@ -1,6 +1,8 @@
 name: Lint and Test Python Code Base
 
 on:
+    workflow_call:
+
     push:
         branches: ["main"]
         paths:
@@ -14,7 +16,6 @@ on:
 
 permissions:
     contents: read
-    pull-requests: write
 
 jobs:
     lint:
