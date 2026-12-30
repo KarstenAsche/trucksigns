@@ -397,6 +397,12 @@ jobs:
             exit 1
           }
 
+          # Isolated rollback drill. Refuse to replace an unexpected release.
+          if [[ "$tag" != v0.1.3 || "$previous" != v0.1.2 || "${old:-}" == "$ref" ]]; then
+            echo "::error::Rollback drill requires v0.1.2 and a distinct v0.1.3 image"
+            exit 1
+          fi
+
           # Save the rollback target only after all pre-deployment checks passed.
           if [[ -n "$previous" ]]; then
             cp current/{docker-compose.yml,release.yml} previous/
@@ -408,6 +414,11 @@ jobs:
           cp "$stage"/{docker-compose.yml,release.yml} current/
           start
           smoke "$ref"
+          # Fail once, outside smoke(), so the rollback can still verify v0.1.2.
+          if [[ "$tag" == v0.1.3 ]]; then
+            echo "::error::Rollback drill: v0.1.3 passed smoke, forcing rollback"
+            exit 1
+          fi
           echo "$tag" > "$stage/version"
           mv -T "$stage/version" current-version
           trap - EXIT HUP TERM INT
