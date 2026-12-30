@@ -130,12 +130,12 @@ jobs:
               exit 1
           fi
 
-          if ! docker info > /dev/null 2>&1; then
+          if ! security=$(docker info --format '{{json .SecurityOptions}}'); then
               echo "::error::Docker daemon is not accessible"
               exit 1
           fi
 
-          if ! docker info --format '{{json .SecurityOptions}}' | grep -Fq '"name=rootless"'; then
+          if [[ "$security" != *'"name=rootless"'* ]]; then
               echo "::error::Docker daemon is not running in rootless mode"
               exit 1
           fi
@@ -403,4 +403,4 @@ jobs:
         if: always()
         run: |
           rm -f -- ~/.ssh/trucksigns-deploy
-          rm -f -- "$RUNNER_TEMP/trucksigns.conf
+          rm -f -- "$RUNNER_TEMP/trucksigns.conf"
